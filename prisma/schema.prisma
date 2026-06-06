@@ -1,0 +1,334 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+enum ComparisonStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+  AGENCY
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELED
+  PAST_DUE
+  TRIALING
+}
+
+enum PlatformRole {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+model User {
+  id            String       @id @default(cuid())
+  name          String?
+  email         String       @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  platformRole  PlatformRole @default(USER)
+  status        UserStatus   @default(ACTIVE)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  accounts        Account[]
+  sessions        Session[]
+  ownedWorkspaces Workspace[]       @relation("WorkspaceOwner")
+  memberships     WorkspaceMember[]
+  prompts         Prompt[]
+  comparisons     Comparison[]
+  subscription    Subscription?
+  usageDaily      UsageDaily[]
+  auditLogs       AuditLog[]
+  exportJobs      ExportJob[]
+  apiRequestLogs  ApiRequestLog[]
+}
+
+model ApiRequestLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  method     String
+  path       String
+  statusCode Int
+  durationMs Int?
+  rateLimited Boolean @default(false)
+  ip         String?
+  userAgent  String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([path, createdAt])
+  @@index([createdAt])
+  @@index([statusCode, createdAt])
+}
+
+model FeatureFlag {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  enabled     Boolean  @default(false)
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model PlatformAnnouncement {
+  id        String   @id @default(cuid())
+  title     String
+  message   String   @db.Text
+  active    Boolean  @default(true)
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([active, createdAt])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  ownerId   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner   User              @relation("WorkspaceOwner", fields: [ownerId], references: [id])
+  members WorkspaceMember[]
+  prompts Prompt[]
+}
+
+model WorkspaceMember {
+  id          String        @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        WorkspaceRole @default(MEMBER)
+  createdAt   DateTime      @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+}
+
+model Prompt {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  content     String   @db.Text
+  createdAt   DateTime @default(now())
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User         @relation(fields: [userId], references: [id])
+  comparisons Comparison[]
+
+  @@index([workspaceId, createdAt])
+}
+
+model Comparison {
+  id          String           @id @default(cuid())
+  promptId    String
+  userId      String
+  parentId    String?
+  status      ComparisonStatus @default(PENDING)
+  models      Json
+  shareToken  String?          @unique
+  isPublic    Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  prompt          Prompt           @relation(fields: [promptId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id])
+  parent          Comparison?      @relation("ConversationThread", fields: [parentId], references: [id], onDelete: Cascade)
+  children        Comparison[]     @relation("ConversationThread")
+  modelResponses  ModelResponse[]
+  aiJudgement     AIJudgement?
+  manualSelection ManualSelection?
+  exportJobs      ExportJob[]
+
+  @@index([userId, createdAt])
+  @@index([parentId])
+}
+
+enum ExportFormat {
+  MARKDOWN
+  PDF
+  DOCX
+}
+
+enum ExportStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model ExportJob {
+  id           String       @id @default(cuid())
+  comparisonId String
+  userId       String
+  format       ExportFormat
+  status       ExportStatus @default(PENDING)
+  filePath     String?
+  fileName     String?
+  error        String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  comparison Comparison @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([comparisonId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  resource   String
+  resourceId String?
+  metadata   Json?
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+}
+
+model AIJudgement {
+  id             String   @id @default(cuid())
+  comparisonId   String   @unique
+  winnerProvider String
+  winnerModel    String
+  score          Decimal  @db.Decimal(4, 2)
+  reasoning      String   @db.Text
+  rankings       Json
+  judgeModel     String
+  createdAt      DateTime @default(now())
+
+  comparison Comparison @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+}
+
+model ManualSelection {
+  id           String   @id @default(cuid())
+  comparisonId String   @unique
+  provider     String
+  model        String
+  userId       String
+  createdAt    DateTime @default(now())
+
+  comparison Comparison @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+}
+
+model ModelResponse {
+  id           String   @id @default(cuid())
+  comparisonId String
+  provider     String
+  model        String
+  response     String?  @db.Text
+  error        String?
+  tokenUsage   Int?
+  inputTokens  Int?
+  outputTokens Int?
+  responseTime Int?
+  cost         Decimal? @db.Decimal(10, 6)
+  status       String   @default("pending")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  comparison Comparison @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+
+  @@index([comparisonId])
+}
+
+model Subscription {
+  id                   String             @id @default(cuid())
+  userId               String             @unique
+  plan                 SubscriptionPlan   @default(FREE)
+  status               SubscriptionStatus @default(ACTIVE)
+  stripeCustomerId     String?            @unique
+  stripeSubscriptionId String?            @unique
+  stripePriceId        String?
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UsageDaily {
+  id          String   @id @default(cuid())
+  userId      String
+  date        DateTime @db.Date
+  promptCount Int      @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId, date])
+}
